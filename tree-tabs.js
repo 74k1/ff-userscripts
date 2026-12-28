@@ -42,13 +42,24 @@
           content: "";
           position: absolute;
           inset-inline: var(--tab-margin-inline-inner);
-          margin-inline-start: calc(min(var(--tree-drop-level), ${INDENT_LEVELS}) * ${INDENT}px);
+          margin-inline-start: calc(min(var(--tree-drop-level, 0), ${INDENT_LEVELS}) * ${INDENT}px);
           height: 2px;
           background-color: AccentColor;
           pointer-events: none;
         }
         &[tree-drop="before"]::after { top: 0; }
         &[tree-drop="after"]::after { bottom: 0; }
+      }
+      @media not -moz-pref("sidebar.visibility", "expand-on-hover") {
+        &[expanded] .tabbrowser-tab[pinned][tree-drop] {
+          &::after {
+            inset: 4px auto;
+            width: 2px;
+            height: auto;
+          }
+          &[tree-drop="before"]::after { inset-inline-start: 0; }
+          &[tree-drop="after"]::after { inset-inline-end: 0; }
+        }
       }
       &[expanded] .tabbrowser-tab:not([pinned], tab-split-view-wrapper *) {
         > .tab-stack {
@@ -89,8 +100,9 @@
         }
         .tab-close-button { order: 1; }
       }
-      /* The box must stay in the layout: native drag measures group labels. */
+      /* Override display: contents to clip the label. Native drag still measures it. */
       tab-group:not(:has(.tabbrowser-tab:not([hidden]))) {
+        display: block;
         visibility: hidden;
         block-size: 0;
         min-block-size: 0;
@@ -589,6 +601,13 @@
 
       // A tab group moves as a unit. A tree does too: see settle().
       function moveToPanel(tabs, name) {
+        const pins = tabs.filter(tab => tab.pinned);
+        if (pins.length) {
+          const last = tabsIn(name).findLast(tab => tab.pinned);
+          if (last) {
+            place(pins, last);
+          }
+        }
         for (const tab of tabs.flatMap(tab => tab.group?.tabs ?? tab)) {
           write(tab, "panel", name);
           moved.add(tab);
@@ -766,8 +785,7 @@
 
       // Firefox can start a drag on the text node inside the label.
       const dragTab = event => event.composedPath().find(node => node.localName == "tab");
-      let dragged = null;
-      let startX;
+      let drag = null;
       let dragSelection = false;
       let marked = null;
 
@@ -780,31 +798,55 @@
       listen(strip, ["dragstart"], event => {
         const tab = dragTab(event);
         const node = outline.get(tab);
-        if (tab?.pinned && plain(event) && !tab.multiselected) {
-          dragged = tab;
-        }
-        if (!node || tab.multiselected) {
+        drag = null;
+        if (!node && !tab?.pinned) {
           return;
         }
-        if (plain(event) && !treeOf(node).some(child => child.tab.splitview)) {
-          dragged = tab;
-          startX = event.clientX;
+        const selected = tab.multiselected
+          ? gBrowser.selectedTabs.filter(other => other.pinned == tab.pinned)
+          : [tab];
+        const trees = tab.pinned ? [] : selected
+          .map(tab => outline.get(tab))
+          .filter(node => !node.ancestors.some(parent => parent.tab.multiselected))
+          .map(treeOf);
+        const tabs = tab.pinned ? selected : trees.flat().map(node => node.tab);
+        if (plain(event) && !tabs.some(tab => tab.splitview)) {
+          drag = { tab, tabs, trees, startX: event.clientX };
         }
         // Keep the native selection for drops in another window.
-        if (node.descendants.length && !node.collapsed) {
+        if (!tab.multiselected && node?.descendants.length && !node.collapsed) {
           selectTree(tab);
           dragSelection = true;
         }
+        // Firefox gathers multiselected tabs on a move, even if the user cancels.
+        // Let it fill the data transfer without moving the rows.
+        if (drag && tab.multiselected) {
+          event.dataTransfer.dropEffect = "copy";
+        }
       }, { capture: true });
-
-      // Finish Firefox's multiselection animation before it stacks the rows.
-      listen(strip, ["dragstart"], () => {
-        if (dragged && dragSelection) {
-          strip.tabDragAndDrop.finishMoveTogetherSelectedTabs(dragged);
+      listen(strip, ["dragstart"], event => {
+        if (drag?.tab.multiselected) {
+          event.dataTransfer.dropEffect = "move";
         }
       });
 
-      function dropAt(event, source) {
+      function pinDrop(event) {
+        const marker = dragTab(event);
+        if (!marker?.pinned || drag.tabs.includes(marker)) {
+          return null;
+        }
+        const rect = marker.getBoundingClientRect();
+        const before = strip.isContainerVerticalPinnedGrid(marker)
+          ? (event.clientX < rect.left + rect.width / 2) != window.RTL_UI
+          : event.clientY < rect.top + rect.height / 2;
+        return { marker, anchor: marker, zone: before ? "before" : "after" };
+      }
+
+      function dropAt(event) {
+        if (drag.tab.pinned) {
+          return pinDrop(event);
+        }
+        const { tab, tabs, trees, startX } = drag;
         let target = outline.get(dragTab(event));
         let zone = "after";
         if (!target) {
@@ -818,34 +860,45 @@
           const y = (event.clientY - top) / height;
           zone = y < 0.25 ? "before" : y > 0.75 ? "after" : "inside";
           const dx = (startX - event.clientX) * (window.RTL_UI ? -1 : 1);
-          if (target.level && dx >= INDENT && (source == target || zone != "inside")) {
+          if (target.level && dx >= INDENT && (tab == target.tab || zone != "inside")) {
             const level = Math.max(0, target.level - Math.floor(dx / INDENT));
             target = target.ancestors[level] ?? target;
             zone = "after";
           }
         }
-        if (target.scope != source.scope || target.tab.splitview ||
-            target == source || target.ancestors.includes(source)) {
+        if (target.tab.splitview || tabs.includes(target.tab) ||
+            trees.some(([root]) => root.scope != target.scope)) {
           return null;
         }
-        const anchor = zone == "after" ? target.descendants.at(-1) ?? target : target;
+        const anchor = zone == "after"
+          ? target.descendants.findLast(node => !tabs.includes(node.tab)) ?? target
+          : target;
         const visible = anchor.ancestors.find(node => node.collapsed) ?? anchor;
-        return { target, zone, anchor, marker: visible.tab };
+        return { target, zone, anchor: anchor.tab, marker: visible.tab };
       }
 
       // Letting a single dragover through starts Firefox's group and move animation.
       listen(strip, ["dragover", "drop"], event => {
-        const source = outline.get(dragged);
-        const button = event.composedPath().find(node => node.parentNode == header);
-        if (!source && !(dragged?.pinned && button)) {
-          clearDrop();
+        if (!drag) {
           return;
         }
+        // Let Firefox unpin on drop, but never start its pin grid animation.
+        if (drag.tab.pinned && strip.arrowScrollbox.contains(event.target)) {
+          clearDrop();
+          if (event.type == "drop") {
+            return;
+          }
+          event.dataTransfer.dropEffect = "move";
+          event.stopPropagation();
+          event.preventDefault();
+          return;
+        }
+        const button = event.composedPath().find(node => node.parentNode == header);
         event.stopPropagation();
         event.preventDefault();
         const drop = button
           ? button.label != panels.current && { marker: button, zone: "inside" }
-          : dropAt(event, source);
+          : dropAt(event);
         if (!drop) {
           clearDrop();
           event.dataTransfer.dropEffect = "none";
@@ -867,18 +920,21 @@
 
         clearDrop();
         if (button) {
-          moveToPanel([dragged], button.label);
+          const roots = drag.tab.pinned ? drag.tabs : drag.trees.map(([root]) => root.tab);
+          moveToPanel(roots, button.label);
           return;
         }
         const { target, zone, anchor } = drop;
-        const tree = treeOf(source);
-        if (!tree.includes(anchor)) {
-          place(tree.map(node => node.tab), anchor.tab, zone == "before");
+        place(drag.tabs, anchor, zone == "before");
+        if (!target) {
+          return;
         }
         if (zone == "inside") {
           write(target.tab, "collapsed", "");
         }
-        setLevel(tree, target.level + (zone == "inside" ? 1 : 0));
+        for (const tree of drag.trees) {
+          setLevel(tree, target.level + (zone == "inside" ? 1 : 0));
+        }
         schedule();
       }, { capture: true });
       listen(strip, ["dragleave"], event => {
@@ -888,7 +944,7 @@
       });
       signal.addEventListener("abort", clearDrop);
       listen(strip, ["dragend"], () => {
-        dragged = null;
+        drag = null;
         clearDrop();
         if (dragSelection) {
           dragSelection = false;

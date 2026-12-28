@@ -203,6 +203,18 @@
     [o, n, i].forEach(tab => gBrowser.moveTabAfter(tab, h));
     await wait();
     check("gathering for a drag keeps the levels", state(), "E0 M0 H0 I1 N1 O1");
+    gBrowser.selectedTabs = [n, e];
+    await wait();
+    await drag(n, m, 0.5);
+    check("drop separate tabs as siblings in strip order", state(), "M0 E1 N1 H0 I1 O1");
+    gBrowser.selectedTabs = [h, i, e];
+    await wait();
+    await drag(h, o, 0.5);
+    check("cannot drop a selection on a descendant", state(), "M0 E1 N1 H0 I1 O1");
+    await drag(h, m, 0.9);
+    check("move selected trees once with unselected children", state(), "M0 N1 E0 H0 I1 O1");
+    gBrowser.clearMultiSelectedTabs();
+    await drag(e, m, 0.1);
     await close(n, o);
 
     // Panels
@@ -295,11 +307,34 @@
     check("new pin in current panel", visiblePins().map(t => t == pin), [true]);
     await moveTo(pin, "Main");
     check("move pin to panel", [pin.pinned, pin.hidden, visiblePins().length], [true, true, 0]);
+    const pin2 = gBrowser.addTrustedTab("about:blank#pin2", { pinned: true });
+    const pin3 = gBrowser.addTrustedTab("about:blank#pin3", { pinned: true });
+    await wait();
+    const pinOrder = () => visiblePins().map(tab => [pin, pin2, pin3].indexOf(tab));
+    await drag(pin3, pin2, 0.5, pin2.getBoundingClientRect().left + 4);
+    check("reorder pins before with hidden pins", pinOrder(), [2, 1]);
+    await drag(pin3, pin2, 0.5, pin2.getBoundingClientRect().right - 4);
+    check("reorder pins after with hidden pins", pinOrder(), [1, 2]);
     await press("nextPanel");
+    let pinMarker;
+    strip.addEventListener("dragenter", () => {
+      const over = events.createDragEventObject("dragover", e, window, null, {});
+      events.sendDragEvent(over, e, window);
+      pinMarker = pin.hasAttribute("dragtarget");
+    }, { once: true });
     await drag(pin, header.lastChild, 0.5, 180);
+    check("crossing pins does not start native drag animation", pinMarker, false);
+    check("panel drop appends after destination pins", pinOrder(), [1, 2, 0]);
     check("drop keeps pin in new panel", [current(), pin.pinned, pin.hidden, e.hidden], ["Work", true, false, true]);
+    gBrowser.selectedTabs = [pin, pin2];
+    await wait();
+    await drag(pin, header.firstChild, 0.5, 60);
+    check("move selected pins in order", [current(), pinOrder()], ["Main", [-1, 1, 0]]);
+    gBrowser.clearMultiSelectedTabs();
+    await drag(pin, m, 0.5);
+    check("drop in the tab list still unpins", pin.pinned, false);
     gBrowser.selectedTab = w;
-    await close(pin);
+    await close(pin, pin2, pin3);
     gBrowser.pinTab(w);
     await wait();
     answer("Play");
@@ -341,11 +376,15 @@
     await press("nextPanel");
     const p = gBrowser.addTabGroup([m], { insertBefore: m });
     await press("nextPanel");
-    check("group of hidden panel has no height", [current(), Math.round(p.getBoundingClientRect().height)], ["Play", 0]);
+    const first = await open("First");
+    const top = first.getBoundingClientRect().top;
+    p.ungroupTabs();
+    await wait();
+    check("hidden group does not shift the next panel's first tab", first.getBoundingClientRect().top, top);
+    await close(first);
 
     // Sessions and windows
     await press("nextPanel");
-    p.ungroupTabs();
     const q = await open("Q", e);
     await open("R", q);
     gBrowser.selectedTab = h;

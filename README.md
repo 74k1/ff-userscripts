@@ -55,8 +55,13 @@ or bottom quarter to place it before or after the entire tree at that level.
 To move a child out, drag toward the start of its row, 12 pixels per level.
 Drop below the last tab to move the tree to the root level.
 
+To move several tabs, select them with Ctrl-click or Shift-click. Release the
+key, then drag any selected tab. Drop on the middle of a row to make the
+selected trees its first children, in tab strip order. Each parent takes its
+children with it, even if you did not select them.
+
 A drop on a tab stays in the same panel and tab group. Firefox handles drops in
-other windows, explicit multiselections, and drags started with a modifier key.
+other windows and drags started with a modifier key.
 
 Ctrl+Shift+Page Down does not move an expanded parent. Collapse it first.
 
@@ -75,11 +80,13 @@ Right-click a button to change its name or icon, or to add or remove a panel.
 If you remove a panel, its tabs go to a neighboring visible panel.
 
 Each panel has its own pinned tabs. The pinned area expands to fit all rows.
+To reorder pins, drag one or more pins onto either half of another pin. The
+line shows where the pins will go.
 
 To move a tab, a tree, or a pin, drag it onto another panel's button. You can
 also right-click the tab and select "Move Tab", then the panel name. This menu
-includes empty panels. Pinned tabs stay pinned. If you move the selected tab,
-the destination panel opens.
+includes empty panels. Pins go after the last pin in the destination panel.
+If you move the selected tab, the destination panel opens.
 
 ## Design
 
